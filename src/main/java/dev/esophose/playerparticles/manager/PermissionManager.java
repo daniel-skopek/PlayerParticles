@@ -1,5 +1,6 @@
 package dev.esophose.playerparticles.manager;
 
+import dev.esophose.playerparticles.PlayerParticles;
 import dev.esophose.playerparticles.config.Settings;
 import dev.esophose.playerparticles.particles.OtherPPlayer;
 import dev.esophose.playerparticles.particles.PPlayer;
@@ -13,6 +14,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.logging.Level;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
@@ -63,7 +65,7 @@ public class PermissionManager extends Manager {
          * @return True if the Player has permission
          */
         public boolean check(Permissible p) {
-            if (p == null) return false;
+            if (p == null) return logNullPermissible(this.permissionString);
 
             String permission = PERMISSION_PREFIX + this.permissionString;
             return p.hasPermission(permission);
@@ -77,6 +79,8 @@ public class PermissionManager extends Manager {
          * @return True if the Player has permission
          */
         public boolean check(Permissible p, String subPermission) {
+            if (p == null) return logNullPermissible(this.permissionString + '.' + subPermission);
+
             String permission = PERMISSION_PREFIX + this.permissionString + '.' + subPermission;
             return p.hasPermission(permission);
         }
@@ -84,6 +88,18 @@ public class PermissionManager extends Manager {
         @Override
         public String toString() {
             return PERMISSION_PREFIX + this.permissionString;
+        }
+
+        /**
+         * Offline players have no permissions. Callers should handle offline players themselves,
+         * this is only a safety net, logged at debug (FINE) level so such callers can be found.
+         *
+         * @param permission The permission that was checked
+         * @return Always false
+         */
+        private static boolean logNullPermissible(String permission) {
+            PlayerParticles.getInstance().getLogger().log(Level.FINE, "Permission check '" + PERMISSION_PREFIX + permission + "' for an offline player (null), denying", new Throwable());
+            return false;
         }
     }
     
@@ -176,7 +192,10 @@ public class PermissionManager extends Manager {
      * @return true if the player has the permission, otherwise false
      */
     public boolean hasPermission(PPlayer pplayer, String permission) {
-        return pplayer.getUnderlyingExecutor().hasPermission(permission);
+        CommandSender executor = pplayer.getUnderlyingExecutor();
+        if (executor == null)
+            return PPermission.logNullPermissible(permission);
+        return executor.hasPermission(permission);
     }
 
     /**
@@ -497,6 +516,8 @@ public class PermissionManager extends Manager {
 
     private int getPermissionAmount(Permissible permissible, PPermission permission, int lowerBound) {
         int amount = lowerBound;
+        if (permissible == null) // Offline player, only the configured default applies
+            return amount;
         for (PermissionAttachmentInfo info : permissible.getEffectivePermissions()) {
             String target = info.getPermission().toLowerCase();
             if (target.startsWith(permission.toString()) && info.getValue()) {

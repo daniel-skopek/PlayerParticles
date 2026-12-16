@@ -10,6 +10,7 @@ import dev.esophose.playerparticles.particles.ParticleGroup;
 import dev.esophose.playerparticles.particles.ParticlePair;
 import dev.esophose.playerparticles.particles.data.NoteColor;
 import dev.esophose.playerparticles.particles.data.OrdinaryColor;
+import dev.esophose.playerparticles.particles.spawning.ParticleSpawner;
 import dev.esophose.playerparticles.styles.DefaultStyles;
 import dev.esophose.playerparticles.util.ParticleUtils;
 import dev.rosewood.rosegarden.RosePlugin;
@@ -51,13 +52,18 @@ public class ParticleManager extends Manager implements Listener, Runnable {
     private ScheduledTask worldGuardTask;
 
     /**
+     * The task that samples the player state used by the async particle task
+     */
+    private ScheduledTask snapshotTask;
+
+    /**
      * Rainbow particle effect hue and note color used for rainbow colorable effects
      */
     private int hue;
     private final Random random;
-    private OrdinaryColor rainbowColor;
-    private OrdinaryColor shiftedRainbowColor;
-    private NoteColor rainbowNoteColor;
+    private volatile OrdinaryColor rainbowColor;
+    private volatile OrdinaryColor shiftedRainbowColor;
+    private volatile NoteColor rainbowNoteColor;
 
     public ParticleManager(RosePlugin playerParticles) {
         super(playerParticles);
@@ -77,6 +83,7 @@ public class ParticleManager extends Manager implements Listener, Runnable {
         
         this.rosePlugin.getScheduler().runTaskLater(() -> {
             long ticks = Settings.TICKS_PER_PARTICLE.get();
+            this.snapshotTask = this.rosePlugin.getScheduler().runTaskTimer(this::updatePlayerSnapshots, 0, ticks);
             this.particleTask = this.rosePlugin.getScheduler().runTaskTimerAsync(this, 0, ticks);
 
             if (WorldGuardHook.enabled()) {
@@ -98,7 +105,14 @@ public class ParticleManager extends Manager implements Listener, Runnable {
             this.worldGuardTask = null;
         }
 
+        if (this.snapshotTask != null) {
+            this.snapshotTask.cancel();
+            this.snapshotTask = null;
+        }
+
+        this.particlePlayers.values().forEach(PPlayer::clearCachedPlayer);
         this.particlePlayers.clear();
+        ParticleSpawner.invalidateViewerSnapshot();
     }
 
     /**
@@ -115,6 +129,10 @@ public class ParticleManager extends Manager implements Listener, Runnable {
         this.rosePlugin.getManager(DataManager.class).getPPlayer(e.getPlayer().getUniqueId(), pplayer -> {
             // If enabled, check permissions for that player
             if (!Settings.CHECK_PERMISSIONS_ON_LOGIN.get())
+                return;
+
+            // The player may have logged off before their data finished loading, don't strip their particles in that case
+            if (pplayer.getPlayer() == null)
                 return;
 
             DataManager dataManager = this.rosePlugin.getManager(DataManager.class);
@@ -163,6 +181,7 @@ public class ParticleManager extends Manager implements Listener, Runnable {
             if (pplayer.getFixedEffectIds().isEmpty())
                 this.particlePlayers.remove(pplayer.getUniqueId()); // Unload the PPlayer if they don't have any fixed effects
         }
+        ParticleSpawner.invalidateViewerSnapshot();
     }
 
     /**
@@ -200,13 +219,14 @@ public class ParticleManager extends Manager implements Listener, Runnable {
 
         // Spawn particles for each player
         for (PPlayer pplayer : this.particlePlayers.values()) {
-            Player player = pplayer.getPlayer();
+            // This runs async, so only read the player state sampled on the thread that owns the player
+            PPlayer.PlayerSnapshot snapshot = pplayer.getSnapshot();
 
             // Don't show their particles if they are invisible
             // Don't spawn particles if the world doesn't allow it
-            if (player != null && !ParticleUtils.isPlayerInvisible(player) && permissionManager.isWorldEnabled(player.getWorld().getName()))
+            if (snapshot != null && pplayer.getPlayer() != null && !snapshot.isInvisible() && permissionManager.isWorldEnabled(snapshot.getWorld().getName()))
                 for (ParticlePair particles : pplayer.getActiveParticles())
-                    this.displayParticles(pplayer, particles, player.getEyeLocation().add(0, -0.6, 0));
+                    this.displayParticles(pplayer, particles, snapshot.getEyeLocation().add(0, -0.6, 0));
             
             // Loop for FixedParticleEffects
             // Don't spawn particles if the world doesn't allow it
@@ -217,29 +237,62 @@ public class ParticleManager extends Manager implements Listener, Runnable {
     }
 
     /**
+     * Samples the state of all online players on the thread that owns them, for use by the async particle task
+     */
+    private void updatePlayerSnapshots() {
+        for (PPlayer pplayer : this.particlePlayers.values()) {
+            Player player = pplayer.getPlayer();
+            if (player != null)
+                this.runForPlayer(player, () -> pplayer.updateSnapshot(player));
+        }
+    }
+
+    /**
+     * Runs a task on the thread that owns the player; directly on non-Folia servers since this is called from the main thread
+     *
+     * @param player The player
+     * @param task The task to run
+     */
+    private void runForPlayer(Player player, Runnable task) {
+        if (this.rosePlugin.getScheduler().isEntityThread(player)) {
+            task.run();
+        } else {
+            this.rosePlugin.getScheduler().runTaskAtEntity(player, task);
+        }
+    }
+
+    /**
      * Updates the WorldGuard region statuses for players
      */
     private void updateWorldGuardStatuses() {
-        PermissionManager permissionManager = this.rosePlugin.getManager(PermissionManager.class);
-
         for (PPlayer pplayer : this.particlePlayers.values()) {
             Player player = pplayer.getPlayer();
-            if (player == null)
-                continue;
-
-            boolean inAllowedRegion;
-            boolean inLimitedRegion;
-            if (Settings.WORLDGUARD_ENABLE_BYPASS_PERMISSION.get() && permissionManager.hasWorldGuardBypass(player)) {
-                inAllowedRegion = true;
-                inLimitedRegion = false;
-            } else {
-                inAllowedRegion = WorldGuardHook.isInAllowedRegion(player.getLocation());
-                inLimitedRegion = WorldGuardHook.isInLimitedRegion(player.getLocation());
-            }
-
-            pplayer.setInAllowedRegion(inAllowedRegion);
-            pplayer.setInLimitedRegion(inLimitedRegion);
+            if (player != null)
+                this.runForPlayer(player, () -> this.updateWorldGuardStatus(pplayer, player));
         }
+    }
+
+    /**
+     * Updates the WorldGuard region status for a player
+     *
+     * @param pplayer The PPlayer
+     * @param player The Player
+     */
+    private void updateWorldGuardStatus(PPlayer pplayer, Player player) {
+        PermissionManager permissionManager = this.rosePlugin.getManager(PermissionManager.class);
+
+        boolean inAllowedRegion;
+        boolean inLimitedRegion;
+        if (Settings.WORLDGUARD_ENABLE_BYPASS_PERMISSION.get() && permissionManager.hasWorldGuardBypass(player)) {
+            inAllowedRegion = true;
+            inLimitedRegion = false;
+        } else {
+            inAllowedRegion = WorldGuardHook.isInAllowedRegion(player.getLocation());
+            inLimitedRegion = WorldGuardHook.isInLimitedRegion(player.getLocation());
+        }
+
+        pplayer.setInAllowedRegion(inAllowedRegion);
+        pplayer.setInLimitedRegion(inLimitedRegion);
     }
 
     /**
@@ -338,12 +391,27 @@ public class ParticleManager extends Manager implements Listener, Runnable {
                 player = pplayer.getPlayer();
             }
 
-            if ((player != null && ParticleUtils.isPlayerInvisible(player)) || !permissionManager.isWorldEnabled(world.getName()))
+            if ((player != null && this.isPlayerInvisible(pplayer, player)) || !permissionManager.isWorldEnabled(world.getName()))
                 return;
         }
 
         for (PParticle pparticle : particles)
             ParticleEffect.display(particle, pparticle, isLongRange, player);
+    }
+
+    /**
+     * Checks if a player is invisible, using the sampled state when not on the thread that owns the player
+     *
+     * @param pplayer The PPlayer
+     * @param player The Player
+     * @return true if the player is invisible
+     */
+    private boolean isPlayerInvisible(PPlayer pplayer, Player player) {
+        if (this.rosePlugin.getScheduler().isEntityThread(player))
+            return ParticleUtils.isPlayerInvisible(player);
+
+        PPlayer.PlayerSnapshot snapshot = pplayer.getSnapshot();
+        return snapshot == null || snapshot.isInvisible();
     }
 
     /**

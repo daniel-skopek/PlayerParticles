@@ -4,6 +4,7 @@ import dev.esophose.playerparticles.api.PlayerParticlesAPI;
 import dev.esophose.playerparticles.config.Settings;
 import dev.esophose.playerparticles.styles.ParticleStyle;
 import dev.esophose.playerparticles.util.ParticleUtils;
+import dev.rosewood.rosegarden.utils.NMSUtil;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -12,6 +13,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
@@ -25,7 +29,7 @@ public class PPlayer {
     /**
      * Cached instance of the player
      */
-    private Player cachedPlayer;
+    private volatile Player cachedPlayer;
 
     /**
      * A map of ParticleGroups this player has, the active particle group has an id of null
@@ -60,12 +64,17 @@ public class PPlayer {
     /**
      * If the player is in an allowed region
      */
-    private boolean inAllowedRegion;
+    private volatile boolean inAllowedRegion;
 
     /**
      * If the player is in a limited region
      */
-    private boolean inLimitedRegion;
+    private volatile boolean inLimitedRegion;
+
+    /**
+     * The state of the player sampled on the thread that owns the player, used by the async particle task
+     */
+    private volatile PlayerSnapshot snapshot;
 
     /**
      * Constructs a new PPlayer
@@ -113,6 +122,30 @@ public class PPlayer {
      */
     public void clearCachedPlayer() {
         this.cachedPlayer = null;
+        this.snapshot = null;
+    }
+
+    /**
+     * Samples the state of the player needed to spawn particles off the main thread.
+     * Must be called on the thread that owns the player (the main thread or the player's region thread on Folia).
+     *
+     * @param player The player to sample
+     */
+    public void updateSnapshot(Player player) {
+        if (!player.isOnline()) {
+            this.snapshot = null;
+            return;
+        }
+
+        this.snapshot = new PlayerSnapshot(player.getLocation(), player.getEyeHeight(), ParticleUtils.isPlayerInvisible(player),
+                NMSUtil.getVersionNumber() >= 8 && player.getGameMode() == GameMode.SPECTATOR);
+    }
+
+    /**
+     * @return The last sampled state of the player, or null if the player is offline or has not been sampled yet
+     */
+    public PlayerSnapshot getSnapshot() {
+        return this.snapshot;
     }
     
     /**
@@ -389,6 +422,66 @@ public class PPlayer {
         }
 
         PlayerParticlesAPI.getInstance().savePlayerParticleGroup(this.getPlayer(), activeGroup);
+    }
+
+    /**
+     * An immutable snapshot of the player state that is safe to read from any thread
+     */
+    public static final class PlayerSnapshot {
+
+        private final Location location;
+        private final double eyeHeight;
+        private final boolean invisible;
+        private final boolean spectator;
+
+        private PlayerSnapshot(Location location, double eyeHeight, boolean invisible, boolean spectator) {
+            this.location = location;
+            this.eyeHeight = eyeHeight;
+            this.invisible = invisible;
+            this.spectator = spectator;
+        }
+
+        /**
+         * @return A copy of the sampled player location
+         */
+        public Location getLocation() {
+            return this.location.clone();
+        }
+
+        /**
+         * @return A copy of the sampled player eye location
+         */
+        public Location getEyeLocation() {
+            return this.location.clone().add(0, this.eyeHeight, 0);
+        }
+
+        public World getWorld() {
+            return this.location.getWorld();
+        }
+
+        public double getX() {
+            return this.location.getX();
+        }
+
+        public double getY() {
+            return this.location.getY();
+        }
+
+        public double getZ() {
+            return this.location.getZ();
+        }
+
+        /**
+         * @return true if the player's particles should be hidden because they are invisible
+         */
+        public boolean isInvisible() {
+            return this.invisible;
+        }
+
+        public boolean isSpectator() {
+            return this.spectator;
+        }
+
     }
 
 }

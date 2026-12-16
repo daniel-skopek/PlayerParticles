@@ -172,6 +172,10 @@ public class CommandManager extends Manager implements CommandExecutor, TabCompl
                 Player p = (Player) sender;
 
                 this.rosePlugin.getManager(DataManager.class).getPPlayer(p.getUniqueId(), (pplayer) -> {
+                    // The player may have logged off before their data was loaded, offline players have no permissions
+                    if (pplayer.getPlayer() == null)
+                        return;
+
                     PermissionManager permissionManager = PlayerParticles.getInstance().getManager(PermissionManager.class);
                     if (commandModule.requiresEffectsAndStyles() && (permissionManager.getEffectsUserHasPermissionFor(pplayer).isEmpty() || permissionManager.getStylesUserHasPermissionFor(pplayer).isEmpty())) {
                         localeManager.sendMessage(pplayer, "command-error-missing-effects-or-styles");

@@ -71,10 +71,14 @@ public class SpigotParticleSpawner extends ParticleSpawner {
                 player.spawnParticle(particleEffect.getSpigotEnum(), center.getX(), center.getY(), center.getZ(), 1, 0, 0, 0, 0, ordinaryColor.toSpigot());
         } else if (particleEffect == ParticleEffect.TRAIL) {
             OrdinaryColor ordinaryColor = (OrdinaryColor) color;
-            Location target;
+            Location target = null;
             if (owner != null && Settings.TRAIL_MOVE_TO_PLAYER.get()) {
-                target = owner.getLocation().clone().add(0, 1, 0);
-            } else {
+                // May be called async, don't read the owner entity directly
+                Location ownerLocation = getOwnerLocation(owner);
+                if (ownerLocation != null)
+                    target = ownerLocation.add(0, 1, 0);
+            }
+            if (target == null) {
                 target = center.clone().add(0, -1, 0).add(Vector.getRandom().subtract(new Vector(0.5, 0.5, 0.5)).multiply(0.2));
             }
             Object trailData = createTrailData(target, ordinaryColor.toSpigot());

@@ -1,5 +1,8 @@
 package dev.esophose.playerparticles.particles.spawning;
 
+import dev.esophose.playerparticles.PlayerParticles;
+import dev.esophose.playerparticles.manager.ParticleManager;
+import dev.esophose.playerparticles.particles.PPlayer;
 import dev.esophose.playerparticles.particles.ParticleEffect;
 import dev.esophose.playerparticles.particles.ParticleEffect.ParticleDataType;
 import dev.esophose.playerparticles.particles.data.ColorTransition;
@@ -16,7 +19,6 @@ import java.lang.reflect.Method;
 import java.util.List;
 
 import dev.rosewood.rosegarden.utils.NMSUtil;
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -239,8 +241,12 @@ public class ReflectiveParticleSpawner extends ParticleSpawner {
             }
             String worldName = center.getWorld().getName();
             double squared = range * range;
-            for (Player player : Bukkit.getOnlinePlayers()) {
-                if (!player.getWorld().getName().equals(worldName) || player.getLocation().distanceSquared(center) > squared) {
+            // May be called async, so use the player state sampled on the thread that owns each player
+            for (PPlayer pplayer : PlayerParticles.getInstance().getManager(ParticleManager.class).getPPlayers().values()) {
+                Player player = pplayer.getPlayer();
+                PPlayer.PlayerSnapshot snapshot = pplayer.getSnapshot();
+                if (player == null || snapshot == null || snapshot.getWorld() == null || !snapshot.getWorld().getName().equals(worldName)
+                        || snapshot.getLocation().distanceSquared(center) > squared) {
                     continue;
                 }
                 this.sendTo(center, player);

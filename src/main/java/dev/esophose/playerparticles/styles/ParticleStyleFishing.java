@@ -42,6 +42,12 @@ public class ParticleStyleFishing extends ConfiguredParticleStyle implements Lis
         PlayerParticles.getInstance().getScheduler().runTaskTimer(() -> {
             this.projectiles.removeIf(x -> !x.getProjectile().isValid());
         }, 0L, 5L);
+
+        // Samples the hook locations on the thread that owns each hook, the particle task reading them runs async
+        PlayerParticles.getInstance().getScheduler().runTaskTimer(() -> {
+            for (LaunchedFishingHook projectile : this.projectiles)
+                projectile.scheduleSample();
+        }, 0L, 1L);
     }
 
     @Override
@@ -51,8 +57,10 @@ public class ParticleStyleFishing extends ConfiguredParticleStyle implements Lis
         List<LaunchedFishingHook> listCopy = new ArrayList<>(this.projectiles); // Copy in case of modification while looping due to async
         for (LaunchedFishingHook projectile : listCopy) {
             UUID shooter = projectile.getShooter();
-            if (shooter.equals(particle.getOwnerUniqueId()))
-                particles.add(PParticle.builder(projectile.getProjectile().getLocation()).offsets(0.05F, 0.05F, 0.05F).build());
+            // This may run async, only read the sampled location of the hook
+            Location hookLocation = projectile.getLocation();
+            if (hookLocation != null && shooter.equals(particle.getOwnerUniqueId()))
+                particles.add(PParticle.builder(hookLocation).offsets(0.05F, 0.05F, 0.05F).build());
         }
 
         return particles;
@@ -88,7 +96,9 @@ public class ParticleStyleFishing extends ConfiguredParticleStyle implements Lis
         // Done through a string switch for 1.9.4 compatibility
         switch (event.getState().toString()) {
             case "FISHING":
-                this.projectiles.add(new LaunchedFishingHook(projectile, shooter));
+                LaunchedFishingHook hook = new LaunchedFishingHook(projectile, shooter);
+                hook.sample(); // The event is called on the thread that owns the player and its hook
+                this.projectiles.add(hook);
                 break;
             case "CAUGHT_FISH":
             case "CAUGHT_ENTITY":
@@ -112,6 +122,7 @@ public class ParticleStyleFishing extends ConfiguredParticleStyle implements Lis
 
         private final Projectile projectile;
         private final UUID shooter;
+        private volatile Location location;
 
         public LaunchedFishingHook(Projectile projectile, UUID shooter) {
             this.projectile = projectile;
@@ -124,6 +135,33 @@ public class ParticleStyleFishing extends ConfiguredParticleStyle implements Lis
 
         public UUID getShooter() {
             return this.shooter;
+        }
+
+        /**
+         * @return A copy of the last sampled hook location, or null if not sampled yet
+         */
+        public Location getLocation() {
+            Location location = this.location;
+            return location != null ? location.clone() : null;
+        }
+
+        /**
+         * Samples the hook location, must be called on the thread that owns the hook
+         */
+        public void sample() {
+            if (this.projectile.isValid())
+                this.location = this.projectile.getLocation();
+        }
+
+        /**
+         * Samples the hook location on the thread that owns the hook
+         */
+        public void scheduleSample() {
+            if (PlayerParticles.getInstance().getScheduler().isEntityThread(this.projectile)) {
+                this.sample();
+            } else {
+                PlayerParticles.getInstance().getScheduler().runTaskAtEntity(this.projectile, this::sample);
+            }
         }
 
     }

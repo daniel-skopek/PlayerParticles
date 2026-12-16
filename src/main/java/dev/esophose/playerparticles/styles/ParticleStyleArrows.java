@@ -50,6 +50,12 @@ public class ParticleStyleArrows extends ConfiguredParticleStyle implements List
                 return !NMSUtil.isFolia() && this.arrowTrackingTime != -1 && projectile.getTicksLived() >= this.arrowTrackingTime;
             });
         }, 0L, 5L);
+
+        // Samples the projectile state on the thread that owns each projectile, the particle task reading it runs async
+        PlayerParticles.getInstance().getScheduler().runTaskTimer(() -> {
+            for (LaunchedProjectile launchedProjectile : this.projectiles)
+                launchedProjectile.scheduleSample();
+        }, 0L, 1L);
     }
 
     @Override
@@ -59,12 +65,16 @@ public class ParticleStyleArrows extends ConfiguredParticleStyle implements List
         int count = 0;
 
         for (LaunchedProjectile launchedProjectile : this.projectiles) {
-            Projectile projectile = launchedProjectile.getProjectile();
-            if (this.onlySpawnIfFlying && projectile.isOnGround())
+            // This may run async, only read the sampled state of the projectile
+            ProjectileSnapshot snapshot = launchedProjectile.getSnapshot();
+            if (snapshot == null)
+                continue;
+
+            if (this.onlySpawnIfFlying && snapshot.isOnGround())
                 continue;
 
             if (launchedProjectile.getShooter().equals(particle.getOwnerUniqueId())) {
-                particles.add(PParticle.builder(projectile.getLocation()).offsets(0.05F, 0.05F, 0.05F).build());
+                particles.add(PParticle.builder(snapshot.getLocation()).offsets(0.05F, 0.05F, 0.05F).build());
                 count++;
             }
             
@@ -116,7 +126,9 @@ public class ParticleStyleArrows extends ConfiguredParticleStyle implements List
                 setArrowCritical(projectile, false);
             }
             
-            this.projectiles.addFirst(new LaunchedProjectile(projectile, shooter, isCritical));
+            LaunchedProjectile launchedProjectile = new LaunchedProjectile(projectile, shooter, isCritical);
+            launchedProjectile.sample(); // The event is called on the thread that owns the projectile
+            this.projectiles.addFirst(launchedProjectile);
         }
     }
     
@@ -187,6 +199,7 @@ public class ParticleStyleArrows extends ConfiguredParticleStyle implements List
         private final Projectile projectile;
         private final UUID shooter;
         private final boolean isCritical;
+        private volatile ProjectileSnapshot snapshot;
 
         public LaunchedProjectile(Projectile projectile, UUID shooter, boolean isCritical) {
             this.projectile = projectile;
@@ -204,6 +217,55 @@ public class ParticleStyleArrows extends ConfiguredParticleStyle implements List
         
         public boolean isCritical() {
             return isCritical;
+        }
+
+        /**
+         * @return The last sampled state of the projectile, or null if not sampled yet
+         */
+        public ProjectileSnapshot getSnapshot() {
+            return this.snapshot;
+        }
+
+        /**
+         * Samples the projectile state, must be called on the thread that owns the projectile
+         */
+        public void sample() {
+            if (this.projectile.isValid())
+                this.snapshot = new ProjectileSnapshot(this.projectile.getLocation(), this.projectile.isOnGround());
+        }
+
+        /**
+         * Samples the projectile state on the thread that owns the projectile
+         */
+        public void scheduleSample() {
+            if (PlayerParticles.getInstance().getScheduler().isEntityThread(this.projectile)) {
+                this.sample();
+            } else {
+                PlayerParticles.getInstance().getScheduler().runTaskAtEntity(this.projectile, this::sample);
+            }
+        }
+
+    }
+
+    /**
+     * An immutable snapshot of a projectile's state, safe to read from any thread
+     */
+    private static final class ProjectileSnapshot {
+
+        private final Location location;
+        private final boolean onGround;
+
+        private ProjectileSnapshot(Location location, boolean onGround) {
+            this.location = location;
+            this.onGround = onGround;
+        }
+
+        public Location getLocation() {
+            return this.location.clone();
+        }
+
+        public boolean isOnGround() {
+            return this.onGround;
         }
 
     }

@@ -11,16 +11,13 @@ import dev.esophose.playerparticles.particles.ParticlePair;
 import dev.esophose.playerparticles.util.MathL;
 import dev.rosewood.rosegarden.config.CommentedFileConfiguration;
 import dev.rosewood.rosegarden.scheduler.task.ScheduledTask;
-import dev.rosewood.rosegarden.utils.NMSUtil;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicReference;
-import org.bukkit.GameMode;
 import org.bukkit.Location;
-import org.bukkit.entity.Player;
 
 public class ParticleStyleCelebration extends ConfiguredParticleStyle {
 
@@ -61,11 +58,12 @@ public class ParticleStyleCelebration extends ConfiguredParticleStyle {
             
             Random random = new Random();
             for (PPlayer pplayer : particleManager.getPPlayers().values()) {
-                Player player = pplayer.getPlayer();
-                if (player != null && (NMSUtil.getVersionNumber() < 8 || player.getGameMode() != GameMode.SPECTATOR) && permissionManager.isWorldEnabled(player.getWorld().getName()))
+                // This runs async, so only read the player state sampled on the thread that owns the player
+                PPlayer.PlayerSnapshot snapshot = pplayer.getSnapshot();
+                if (snapshot != null && pplayer.getPlayer() != null && !snapshot.isSpectator() && permissionManager.isWorldEnabled(snapshot.getWorld().getName()))
                     for (ParticlePair particle : pplayer.getActiveParticles())
                         if (particle.getStyle() == this)
-                            this.spawnFirework(player.getLocation(), pplayer, particle, random, false);
+                            this.spawnFirework(snapshot.getLocation(), pplayer, particle, random, false);
                 
                 for (FixedParticleEffect fixedEffect : pplayer.getFixedParticles())
                     if (fixedEffect.getParticlePair().getStyle() == this && permissionManager.isWorldEnabled(fixedEffect.getLocation().getWorld().getName()))

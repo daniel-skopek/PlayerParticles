@@ -13,8 +13,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -148,22 +146,46 @@ public abstract class ParticleSpawner {
 
     /**
      * Gets the current tick's viewer snapshot, rebuilding it if it has become stale.
-     * Positions are only sampled once per tick per thread instead of once per particle.
+     * Positions are only collected once per tick instead of once per particle.
+     * The snapshot is immutable and shared between threads.
      *
      * @return The current ViewerSnapshot
      */
     private static ViewerSnapshot getViewerSnapshot() {
-        ViewerSnapshot snapshot = VIEWER_SNAPSHOT.get();
+        ViewerSnapshot snapshot = viewerSnapshot;
         long now = System.currentTimeMillis();
         if (snapshot == null || now - snapshot.timestamp >= SNAPSHOT_TTL_MS) {
             snapshot = ViewerSnapshot.create();
-            VIEWER_SNAPSHOT.set(snapshot);
+            viewerSnapshot = snapshot;
         }
         return snapshot;
     }
 
+    /**
+     * Gets the location of a particle owner without reading the entity off the thread that owns it.
+     * When called from another thread (e.g. the async particle task) the sampled player snapshot is used.
+     *
+     * @param owner The owner of the particles
+     * @return The owner's location, or null if it is not known
+     */
+    protected static Location getOwnerLocation(Player owner) {
+        if (PlayerParticles.getInstance().getScheduler().isEntityThread(owner))
+            return owner.getLocation();
+
+        PPlayer pplayer = PlayerParticles.getInstance().getManager(ParticleManager.class).getPPlayers().get(owner.getUniqueId());
+        PPlayer.PlayerSnapshot snapshot = pplayer != null ? pplayer.getSnapshot() : null;
+        return snapshot != null ? snapshot.getLocation() : null;
+    }
+
+    /**
+     * Drops the current viewer snapshot so it doesn't keep references to players that have logged off
+     */
+    public static void invalidateViewerSnapshot() {
+        viewerSnapshot = null;
+    }
+
     private static final long SNAPSHOT_TTL_MS = 45L;
-    private static final ThreadLocal<ViewerSnapshot> VIEWER_SNAPSHOT = new ThreadLocal<>();
+    private static volatile ViewerSnapshot viewerSnapshot;
 
     /**
      * A snapshot of all online players and their positions, grouped by world.
@@ -184,19 +206,19 @@ public abstract class ParticleSpawner {
 
         private static ViewerSnapshot create() {
             Map<World, List<Viewer>> byWorld = new HashMap<>();
-            Map<UUID, PPlayer> pplayers = PlayerParticles.getInstance().getManager(ParticleManager.class).getPPlayers();
 
-            for (Player player : Bukkit.getOnlinePlayers()) {
-                PPlayer pplayer = pplayers.get(player.getUniqueId());
-                if (pplayer == null)
+            // Uses the player state sampled on the thread that owns each player, this may be called async
+            for (PPlayer pplayer : PlayerParticles.getInstance().getManager(ParticleManager.class).getPPlayers().values()) {
+                PPlayer.PlayerSnapshot snapshot = pplayer.getSnapshot();
+                Player player = pplayer.getPlayer();
+                if (snapshot == null || player == null)
                     continue;
 
-                Location location = player.getLocation();
-                World world = location.getWorld();
+                World world = snapshot.getWorld();
                 if (world == null)
                     continue;
 
-                byWorld.computeIfAbsent(world, k -> new ArrayList<>()).add(new Viewer(player, pplayer, location.getX(), location.getY(), location.getZ()));
+                byWorld.computeIfAbsent(world, k -> new ArrayList<>()).add(new Viewer(player, pplayer, snapshot.getX(), snapshot.getY(), snapshot.getZ()));
             }
 
             double playerRange = Settings.PARTICLE_RENDER_RANGE_PLAYER.get();

@@ -46,6 +46,12 @@ public class OtherCommandModule implements CommandModuleSecondary {
         }
         
         PlayerParticles.getInstance().getManager(DataManager.class).getPPlayer(other.getUniqueId(), (pplayer) -> {
+            // The target may have logged off before their data was loaded, don't run commands on an offline player
+            if (pplayer.getPlayer() == null) {
+                localeManager.sendMessage(sender, "other-unknown-player", StringPlaceholders.of("player", args[0]));
+                return;
+            }
+
             OtherPPlayer otherPPlayer = new OtherPPlayer(sender, pplayer);
 
             if (commandModule.requiresEffectsAndStyles() && (permissionManager.getEffectsUserHasPermissionFor(otherPPlayer).isEmpty() || permissionManager.getStylesUserHasPermissionFor(otherPPlayer).isEmpty())) {
