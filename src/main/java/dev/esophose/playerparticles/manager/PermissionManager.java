@@ -10,10 +10,8 @@ import dev.rosewood.rosegarden.RosePlugin;
 import dev.rosewood.rosegarden.manager.Manager;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.logging.Level;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
@@ -107,71 +105,48 @@ public class PermissionManager extends Manager {
         super(playerParticles);
 
         playerParticles.getScheduler().runTaskLater(() -> {
+            // Only the wildcard parents are registered. Every leaf permission (effects, styles,
+            // fixed.*, reload, ...) would be registered with the default OP value, which is exactly
+            // how Bukkit treats an unregistered permission, so registering them changes nothing.
+            // It is also expensive: every PluginManager#addPermission call makes LuckPerms
+            // invalidate the permission calculators of every loaded user, and doing that ~150 times
+            // on the main thread froze the server for 10-15 seconds right after startup.
+            // Child permissions do not need to be registered for a wildcard parent to grant them.
             try {
-                // Register plugin permissions to Bukkit
                 PluginManager pluginManager = Bukkit.getPluginManager();
 
-                Set<Permission> allPermissions = new HashSet<>();
-
-                // Effects
+                // Effects wildcard
                 Map<String, Boolean> effectPermissions = new HashMap<>();
-                for (ParticleEffect effect : ParticleEffect.values()) {
-                    if (!effect.isSupported())
-                        continue;
+                for (ParticleEffect effect : ParticleEffect.values())
+                    if (effect.isSupported())
+                        effectPermissions.put("playerparticles.effect." + effect.getInternalName(), true);
 
-                    Permission permission = new Permission("playerparticles.effect." + effect.getInternalName());
-                    pluginManager.addPermission(permission);
-                    effectPermissions.put(permission.getName(), true);
-                }
-
-                // Effects Wildcard
-                allPermissions.add(new Permission("playerparticles.effect.*", effectPermissions));
-
-                // Styles
+                // Styles wildcard
                 Map<String, Boolean> stylePermissions = new HashMap<>();
-                for (ParticleStyle style : playerParticles.getManager(ParticleStyleManager.class).getStylesWithDisabled()) {
-                    Permission permission = new Permission("playerparticles.style." + style.getInternalName());
-                    pluginManager.addPermission(permission);
-                    stylePermissions.put(permission.getName(), true);
-                }
+                for (ParticleStyle style : playerParticles.getManager(ParticleStyleManager.class).getStylesWithDisabled())
+                    stylePermissions.put("playerparticles.style." + style.getInternalName(), true);
 
-                // Styles Wildcard
-                allPermissions.add(new Permission("playerparticles.style.*", stylePermissions));
-
-                // Fixed
-                pluginManager.addPermission(new Permission("playerparticles.fixed"));
-                pluginManager.addPermission(new Permission("playerparticles.fixed.max"));
-                pluginManager.addPermission(new Permission("playerparticles.fixed.unlimited"));
-                pluginManager.addPermission(new Permission("playerparticles.fixed.clear"));
-                pluginManager.addPermission(new Permission("playerparticles.fixed.teleport"));
-
-                // Misc
-                pluginManager.addPermission(new Permission("playerparticles.reload"));
-                pluginManager.addPermission(new Permission("playerparticles.override"));
-                pluginManager.addPermission(new Permission("playerparticles.reset.others"));
-                pluginManager.addPermission(new Permission("playerparticles.gui"));
-
-                pluginManager.addPermission(new Permission("playerparticles.particles.max"));
-                pluginManager.addPermission(new Permission("playerparticles.particles.unlimited"));
-
-                pluginManager.addPermission(new Permission("playerparticles.groups.max"));
-                pluginManager.addPermission(new Permission("playerparticles.groups.unlimited"));
-
-                pluginManager.addPermission(new Permission("playerparticles.worldguard.bypass"));
-
-                // Register all non-child permissions
                 Map<String, Boolean> childPermissions = new HashMap<>();
-                for (Permission permission : allPermissions) {
-                    pluginManager.addPermission(permission);
-                    childPermissions.put(permission.getName(), true);
-                }
+                childPermissions.put("playerparticles.effect.*", true);
+                childPermissions.put("playerparticles.style.*", true);
 
-                // Register all permissions as a child to the global plugin permission
-                pluginManager.addPermission(new Permission("playerparticles.*", childPermissions));
+                registerPermission(pluginManager, new Permission("playerparticles.effect.*", effectPermissions));
+                registerPermission(pluginManager, new Permission("playerparticles.style.*", stylePermissions));
+                registerPermission(pluginManager, new Permission("playerparticles.*", childPermissions));
             } catch (Exception e) {
                 playerParticles.getLogger().warning("Failed to register permissions dynamically. Did you load PlayerParticles through means other than a restart or reload?");
             }
         }, 2L);
+    }
+
+    /**
+     * Registers a permission, replacing an earlier registration with the same name
+     * (for example one left over from a plugin reload) instead of failing.
+     */
+    private static void registerPermission(PluginManager pluginManager, Permission permission) {
+        if (pluginManager.getPermission(permission.getName()) != null)
+            pluginManager.removePermission(permission.getName());
+        pluginManager.addPermission(permission);
     }
 
     @Override
